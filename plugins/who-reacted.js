@@ -3,12 +3,17 @@
 // @author knight069
 // @permissions discord-read gateway
 
+let accessory = null;
+
 const settings = phoenix.settings.define({
   inlineSummary: {
     type: "switch",
     title: "Inline reactor summary",
     description: "Show reactor names under messages with reactions (fetches lazily with rate-limit backoff)",
     default: true,
+    onChange() {
+      accessory?.update?.();
+    },
   },
   maxEmojis: {
     type: "number",
@@ -17,6 +22,9 @@ const settings = phoenix.settings.define({
     min: 1,
     max: 10,
     default: 4,
+    onChange() {
+      accessory?.update?.();
+    },
   },
   maxUsersPerEmoji: {
     type: "number",
@@ -25,6 +33,9 @@ const settings = phoenix.settings.define({
     min: 1,
     max: 20,
     default: 5,
+    onChange() {
+      accessory?.update?.();
+    },
   },
   showUsernames: {
     type: "switch",
@@ -124,25 +135,57 @@ async function fetchReactionsList(channelId, messageId, cachedMessage) {
   return Array.isArray(msg?.reactions) ? msg.reactions : [];
 }
 
-async function fetchReactors(channelId, messageId, emoji) {
+const inFlight = new Map();
+const MIN_INLINE_GAP_MS = 250;
+let inlineQueue = Promise.resolve();
+let lastInlineFetchAt = 0;
+let unloaded = false;
+
+async function fetchReactors(channelId, messageId, emoji, throttle) {
   const key = cacheKey(channelId, messageId, emoji);
   const cached = getCached(key);
   if (cached) return cached;
+  if (inFlight.has(key)) return inFlight.get(key);
 
-  await waitForRateLimit();
-  const param = emojiParam(emoji);
-  const res = await phoenix.discord.get(
-    `/channels/${channelId}/messages/${messageId}/reactions/${param}?limit=100`,
-  );
-  if (res.status === 429) {
-    noteRateLimit(res);
-    throw new Error("rate limited");
+  const run = async () => {
+    if (throttle) {
+      const gap = MIN_INLINE_GAP_MS - (Date.now() - lastInlineFetchAt);
+      if (gap > 0) await phoenix.sleep(gap);
+      if (unloaded) throw new Error("unloaded");
+    }
+    await waitForRateLimit();
+    if (unloaded) throw new Error("unloaded");
+    if (throttle) lastInlineFetchAt = Date.now();
+
+    const param = emojiParam(emoji);
+    const res = await phoenix.discord.get(
+      `/channels/${channelId}/messages/${messageId}/reactions/${param}?limit=100`,
+    );
+    if (res.status === 429) {
+      noteRateLimit(res);
+      throw new Error("rate limited");
+    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const users = res.json();
+    if (!Array.isArray(users)) return [];
+    setCached(key, users);
+    return users;
+  };
+
+  let task;
+  if (throttle) {
+    task = inlineQueue.then(run, run);
+    inlineQueue = task.catch(() => {});
+  } else {
+    task = run();
   }
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const users = res.json();
-  if (!Array.isArray(users)) return [];
-  setCached(key, users);
-  return users;
+
+  inFlight.set(key, task);
+  try {
+    return await task;
+  } finally {
+    inFlight.delete(key);
+  }
 }
 
 async function buildSheetText(channelId, messageId, reactions) {
@@ -197,5 +240,73 @@ phoenix.ui.addMessageAction({
       phoenix.ui.toast(`Couldn't load reactions: ${err?.message || err}`);
     }
   },
+});
+
+function formatInlinePart(emoji, users, totalCount, maxUsers) {
+  const shown = users.slice(0, maxUsers).map((u) => formatUser(u, false));
+  const extra = Math.max(0, totalCount - shown.length);
+  const names = shown.join(", ");
+  const tail = extra > 0 ? ` +${extra}` : "";
+  return `${emojiLabel(emoji)} ${names}${tail}`;
+}
+
+accessory = phoenix.ui.addMessageAccessory({
+  placement: "content",
+  async render(ctx) {
+    if (!settings.inlineSummary) return null;
+    const reactions = ctx.message?.reactions;
+    if (!Array.isArray(reactions) || reactions.length === 0) return null;
+
+    const channelId = ctx.channelId || ctx.message?.channel_id;
+    if (!channelId || !ctx.messageId) return null;
+
+    const maxEmojis = Math.max(1, Math.round(settings.maxEmojis));
+    const maxUsers = Math.max(1, Math.round(settings.maxUsersPerEmoji));
+    const slice = reactions.slice(0, maxEmojis);
+    const parts = [];
+
+    for (const reaction of slice) {
+      if (unloaded) return null;
+      try {
+        const users = await fetchReactors(channelId, ctx.messageId, reaction.emoji, true);
+        if (users.length > 0) {
+          parts.push(formatInlinePart(reaction.emoji, users, reaction.count || users.length, maxUsers));
+        }
+      } catch (err) {
+        if (unloaded) return null;
+        phoenix.log.debug("who-reacted inline skipped:", err?.message || err);
+      }
+    }
+
+    if (parts.length === 0) return null;
+    const moreEmojis = reactions.length - slice.length;
+    const suffix = moreEmojis > 0 ? ` · +${moreEmojis} more` : "";
+    return {
+      text: parts.join(" · ") + suffix,
+      color: 0xffb5bac1,
+    };
+  },
+});
+
+function refreshOnReactionEvent(ev) {
+  if (!ev?.channel_id || !ev?.message_id) return;
+  clearMessageCache(ev.channel_id, ev.message_id, ev.emoji);
+  accessory?.update?.(ev.message_id);
+}
+
+for (const eventName of [
+  "messageReactionAdd",
+  "messageReactionRemove",
+  "messageReactionRemoveAll",
+  "messageReactionRemoveEmoji",
+]) {
+  const sig = phoenix.gateway[eventName];
+  if (sig) phoenix.on(sig, refreshOnReactionEvent);
+}
+
+phoenix.onUnload(() => {
+  unloaded = true;
+  reactionCache.clear();
+  inFlight.clear();
 });
 
