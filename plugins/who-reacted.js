@@ -89,3 +89,113 @@ function clearMessageCache(channelId, messageId, emoji) {
     if (key.startsWith(prefix)) reactionCache.delete(key);
   }
 }
+
+let rateLimitUntil = 0;
+
+function noteRateLimit(res) {
+  let waitMs = 2000;
+  try {
+    const data = res.json();
+    if (data && typeof data.retry_after === "number" && Number.isFinite(data.retry_after)) {
+      waitMs = Math.max(500, Math.ceil(data.retry_after * 1000));
+    }
+  } catch {}
+  rateLimitUntil = Math.max(rateLimitUntil, Date.now() + waitMs);
+  return waitMs;
+}
+
+async function waitForRateLimit() {
+  const remaining = rateLimitUntil - Date.now();
+  if (remaining > 0) await phoenix.sleep(remaining);
+}
+
+async function fetchReactionsList(channelId, messageId, cachedMessage) {
+  if (cachedMessage && Array.isArray(cachedMessage.reactions)) {
+    return cachedMessage.reactions;
+  }
+  await waitForRateLimit();
+  const res = await phoenix.discord.get(`/channels/${channelId}/messages/${messageId}`);
+  if (res.status === 429) {
+    noteRateLimit(res);
+    throw new Error("rate limited by Discord, try again in a second");
+  }
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const msg = res.json();
+  return Array.isArray(msg?.reactions) ? msg.reactions : [];
+}
+
+async function fetchReactors(channelId, messageId, emoji) {
+  const key = cacheKey(channelId, messageId, emoji);
+  const cached = getCached(key);
+  if (cached) return cached;
+
+  await waitForRateLimit();
+  const param = emojiParam(emoji);
+  const res = await phoenix.discord.get(
+    `/channels/${channelId}/messages/${messageId}/reactions/${param}?limit=100`,
+  );
+  if (res.status === 429) {
+    noteRateLimit(res);
+    throw new Error("rate limited");
+  }
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const users = res.json();
+  if (!Array.isArray(users)) return [];
+  setCached(key, users);
+  return users;
+}
+
+async function buildSheetText(channelId, messageId, reactions) {
+  const sections = [];
+  for (const reaction of reactions) {
+    const label = emojiLabel(reaction.emoji);
+    const total = reaction.count || 0;
+    try {
+      const users = await fetchReactors(channelId, messageId, reaction.emoji);
+      const lines = users.map((u) => `  - ${formatUser(u, settings.showUsernames)}`);
+      if (total > users.length) {
+        lines.push(`  - ... and ${total - users.length} more`);
+      }
+      sections.push(`${label} (${total})\n${lines.join("\n") || "  (none)"}`);
+    } catch (err) {
+      sections.push(`${label} (${total})\n  failed to load (${err?.message || err})`);
+    }
+  }
+  return sections.join("\n\n");
+}
+
+phoenix.ui.addMessageAction({
+  label: "Who reacted",
+  visible(ctx) {
+    if (!ctx.message || !Array.isArray(ctx.message.reactions)) return true;
+    return ctx.message.reactions.length > 0;
+  },
+  async onPress(ctx) {
+    const channelId = ctx.channelId || ctx.message?.channel_id;
+    if (!channelId || !ctx.messageId) {
+      phoenix.ui.toast("Missing message info");
+      return;
+    }
+    try {
+      const reactions = await fetchReactionsList(channelId, ctx.messageId, ctx.message);
+      if (reactions.length === 0) {
+        phoenix.ui.toast("No reactions on this message");
+        return;
+      }
+      const text = await buildSheetText(channelId, ctx.messageId, reactions);
+      const choice = await phoenix.ui.showSheet({
+        title: "Who reacted",
+        text,
+        options: ["Copy", "Close"],
+      });
+      if (choice === 0) {
+        phoenix.ui.copy(text);
+        phoenix.ui.toast("Copied reactor list");
+      }
+    } catch (err) {
+      phoenix.log.warn("who-reacted sheet failed:", err?.message || err);
+      phoenix.ui.toast(`Couldn't load reactions: ${err?.message || err}`);
+    }
+  },
+});
+
