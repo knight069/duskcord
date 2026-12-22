@@ -47,6 +47,7 @@ const settings = phoenix.settings.define({
 
 const CACHE_TTL_MS = 2 * 60 * 1000;
 const reactionCache = new Map();
+const messageReactionsCache = new Map();
 
 function emojiKey(emoji) {
   if (!emoji) return "";
@@ -92,6 +93,7 @@ function setCached(key, users) {
 
 function clearMessageCache(channelId, messageId, emoji) {
   const prefix = `${channelId}:${messageId}:`;
+  messageReactionsCache.delete(`${channelId}:${messageId}`);
   if (emoji) {
     reactionCache.delete(prefix + emojiKey(emoji));
     return;
@@ -122,6 +124,7 @@ async function waitForRateLimit() {
 
 async function fetchReactionsList(channelId, messageId, cachedMessage) {
   if (cachedMessage && Array.isArray(cachedMessage.reactions)) {
+    messageReactionsCache.set(`${channelId}:${messageId}`, cachedMessage.reactions);
     return cachedMessage.reactions;
   }
   await waitForRateLimit();
@@ -132,7 +135,9 @@ async function fetchReactionsList(channelId, messageId, cachedMessage) {
   }
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const msg = res.json();
-  return Array.isArray(msg?.reactions) ? msg.reactions : [];
+  const list = Array.isArray(msg?.reactions) ? msg.reactions : [];
+  messageReactionsCache.set(`${channelId}:${messageId}`, list);
+  return list;
 }
 
 const inFlight = new Map();
@@ -226,6 +231,7 @@ phoenix.ui.addMessageAction({
         return;
       }
       const text = await buildSheetText(channelId, ctx.messageId, reactions);
+      accessory?.update?.(ctx.messageId);
       const choice = await phoenix.ui.showSheet({
         title: "Who reacted",
         text,
@@ -254,11 +260,12 @@ accessory = phoenix.ui.addMessageAccessory({
   placement: "content",
   async render(ctx) {
     if (!settings.inlineSummary) return null;
-    const reactions = ctx.message?.reactions;
-    if (!Array.isArray(reactions) || reactions.length === 0) return null;
-
     const channelId = ctx.channelId || ctx.message?.channel_id;
     if (!channelId || !ctx.messageId) return null;
+
+    const cached = messageReactionsCache.get(`${channelId}:${ctx.messageId}`);
+    const reactions = Array.isArray(ctx.message?.reactions) ? ctx.message.reactions : cached;
+    if (!Array.isArray(reactions) || reactions.length === 0) return null;
 
     const maxEmojis = Math.max(1, Math.round(settings.maxEmojis));
     const maxUsers = Math.max(1, Math.round(settings.maxUsersPerEmoji));
@@ -307,6 +314,7 @@ for (const eventName of [
 phoenix.onUnload(() => {
   unloaded = true;
   reactionCache.clear();
+  messageReactionsCache.clear();
   inFlight.clear();
 });
 
