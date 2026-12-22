@@ -30,12 +30,14 @@ Shows who reacted to a message, both automatically underneath messages (with rea
 Shows group DMs you share with someone. Right-click any user on desktop -> **Mutual Groups** (opens a page with **Open** and **Copy ID** buttons); falls back to a native profile tab on mobile where `addMenuAction` isn't available.
 
 - **Permissions:** `discord-read`
-- **What it reads:** `GET /users/@me/channels` (cached in memory for 60s, filtered to type `3` group DMs).
+- **What it reads:** `GET /users/@me/channels` on each click (filtered to type `3` group DMs, so renamed groups update immediately).
 - **What it sends:** nothing off Discord and no write requests.
 
 | Feature | Status |
 | --- | --- |
-| Desktop user menu -> Mutual Groups page | Mock-tested (`node --test`); **not yet tested on real Phoenix** |
+| Desktop user menu -> Mutual Groups page | Works on Discord Phoenix `2.0.101652` / Sunbird `v0.8.7` (Windows x86-64) |
+| Copy Link / Copy ID buttons | Mock-tested (`node --test`) |
+| Open button (`discord://`) | Calls OS protocol handler; if another Discord install owns `discord://` on Windows, it routes there instead |
 | Mobile profile tab | Mock-tested; **not yet tested on mobile** |
 
 ## Install

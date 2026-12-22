@@ -129,6 +129,9 @@ test("desktop menu action filters shared group DMs and opens group link", async 
   assert.deepEqual(env.openedUrls, ["discord://-/channels/@me/g1"]);
 
   env.lastPage.sections[0].buttons[1].onPress();
+  assert.equal(env.copied, "https://discord.com/channels/@me/g1");
+
+  env.lastPage.sections[0].buttons[2].onPress();
   assert.equal(env.copied, "g1");
   assert.equal(env.calls.length, 1);
 });

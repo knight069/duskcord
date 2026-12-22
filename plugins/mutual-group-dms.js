@@ -4,10 +4,6 @@
 // @permissions discord-read
 
 const GROUP_DM_TYPE = 3;
-const CACHE_TTL_MS = 60 * 1000;
-
-let channelsCache = null;
-let channelsFetchedAt = 0;
 
 function formatGroupName(channel) {
   if (channel.name && channel.name.trim()) return channel.name.trim();
@@ -18,16 +14,12 @@ function formatGroupName(channel) {
 }
 
 async function fetchGroupDMs() {
-  if (channelsCache && Date.now() - channelsFetchedAt < CACHE_TTL_MS) {
-    return channelsCache;
-  }
+  // Always fetch fresh on click so renamed groups and member changes show up immediately.
   const res = await phoenix.discord.get("/users/@me/channels");
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = res.json();
   if (!Array.isArray(data)) return [];
-  channelsCache = data.filter((ch) => ch && ch.type === GROUP_DM_TYPE);
-  channelsFetchedAt = Date.now();
-  return channelsCache;
+  return data.filter((ch) => ch && ch.type === GROUP_DM_TYPE);
 }
 
 async function getMutualGroups(userId) {
@@ -58,18 +50,28 @@ async function showMutualGroupsPage(userId) {
     return;
   }
 
+  let page = null;
   const sections = groups.map((ch) => {
     const name = formatGroupName(ch);
+    const link = `https://discord.com/channels/@me/${ch.id}`;
     const buttons = [];
     if (phoenix.ui.openUrl) {
       buttons.push({
         label: "Open",
         primary: true,
         onPress() {
+          page?.close();
           phoenix.ui.openUrl(`discord://-/channels/@me/${ch.id}`);
         },
       });
     }
+    buttons.push({
+      label: "Copy Link",
+      onPress() {
+        phoenix.ui.copy(link);
+        phoenix.ui.toast("Copied group link");
+      },
+    });
     buttons.push({
       label: "Copy ID",
       onPress() {
@@ -84,7 +86,7 @@ async function showMutualGroupsPage(userId) {
     };
   });
 
-  phoenix.ui.openPage({
+  page = phoenix.ui.openPage({
     title: `Mutual Groups (${groups.length})`,
     sections,
   });
@@ -135,7 +137,4 @@ if (phoenix.ui.addMenuAction) {
   });
 }
 
-phoenix.onUnload(() => {
-  channelsCache = null;
-  channelsFetchedAt = 0;
-});
+phoenix.onUnload(() => {});
