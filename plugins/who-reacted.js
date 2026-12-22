@@ -257,18 +257,71 @@ function formatInlinePart(emoji, users, totalCount, maxUsers) {
   return `${emojiLabel(emoji)} ${names}${tail}`;
 }
 
+const scannedChannels = new Map();
+const channelInFlight = new Map();
+const CHANNEL_SCAN_TTL_MS = 2 * 60 * 1000;
+
+// Fetch a batch of messages with reactions around an unseen message so inline works
+// on desktop even when Sunbird's accessory context and SQLite cache omit reactions.
+async function scanChannelAround(channelId, aroundMessageId) {
+  if (!channelId || unloaded) return;
+  const now = Date.now();
+  const bucket = aroundMessageId ? `${channelId}:${aroundMessageId.slice(0, -3)}` : channelId;
+  const last = scannedChannels.get(bucket);
+  if (last && now - last < CHANNEL_SCAN_TTL_MS) return;
+  if (channelInFlight.has(channelId)) return channelInFlight.get(channelId);
+
+  const run = async () => {
+    await waitForRateLimit();
+    if (unloaded) return;
+    const query = aroundMessageId ? `?around=${aroundMessageId}&limit=50` : "?limit=50";
+    const res = await phoenix.discord.get(`/channels/${channelId}/messages${query}`);
+    if (res.status === 429) {
+      noteRateLimit(res);
+      return;
+    }
+    if (!res.ok) return;
+    const messages = res.json();
+    if (!Array.isArray(messages)) return;
+
+    scannedChannels.set(bucket, Date.now());
+    const toRefresh = [];
+    for (const msg of messages) {
+      if (!msg?.id) continue;
+      const list = Array.isArray(msg.reactions) ? msg.reactions : [];
+      messageReactionsCache.set(msg.id, { channelId: msg.channel_id || channelId, reactions: list });
+      if (list.length > 0) toRefresh.push(msg.id);
+    }
+    for (const id of toRefresh) {
+      if (unloaded) return;
+      accessory?.update?.(id);
+    }
+  };
+
+  const task = run().catch((err) => {
+    phoenix.log.debug("who-reacted channel scan skipped:", err?.message || err);
+  });
+  channelInFlight.set(channelId, task);
+  try {
+    await task;
+  } finally {
+    channelInFlight.delete(channelId);
+  }
+}
+
 async function loadMessageFromStore(messageId) {
   if (!phoenix.stores?.sql) return null;
   try {
     const padded = messageId.padStart(20, "0");
     const rows = await phoenix.stores.sql(
-      "SELECT v FROM messages WHERE k GLOB '*:' || ? LIMIT 1",
+      "SELECT v FROM messages WHERE k = (SELECT k FROM messages WHERE k GLOB '*:' || ? LIMIT 1)",
       padded,
     );
     const raw = rows?.[0]?.v;
     if (typeof raw !== "string") return null;
     return JSON.parse(raw);
-  } catch {
+  } catch (err) {
+    phoenix.log.warn("who-reacted store lookup failed:", err?.message || err);
     return null;
   }
 }
@@ -285,13 +338,19 @@ async function resolveMessageReactions(ctx) {
   }
 
   const stored = await loadMessageFromStore(ctx.messageId);
-  if (!stored) return null;
+  if (stored && Array.isArray(stored.reactions)) {
+    const channelId = ctx.channelId || stored.channel_id || phoenix.here?.()?.channelId || null;
+    const entry = { channelId, reactions: stored.reactions };
+    messageReactionsCache.set(ctx.messageId, entry);
+    return entry;
+  }
 
-  const channelId = ctx.channelId || stored.channel_id || phoenix.here?.()?.channelId || null;
-  const reactions = Array.isArray(stored.reactions) ? stored.reactions : [];
-  const entry = { channelId, reactions };
-  messageReactionsCache.set(ctx.messageId, entry);
-  return entry;
+  const activeChannel = ctx.channelId || stored?.channel_id || phoenix.here?.()?.channelId;
+  if (activeChannel) {
+    await scanChannelAround(activeChannel, ctx.messageId);
+    return messageReactionsCache.get(ctx.messageId) || null;
+  }
+  return null;
 }
 
 accessory = phoenix.ui.addMessageAccessory({
@@ -360,6 +419,8 @@ phoenix.onUnload(() => {
   unloaded = true;
   reactionCache.clear();
   messageReactionsCache.clear();
+  scannedChannels.clear();
+  channelInFlight.clear();
   inFlight.clear();
 });
 

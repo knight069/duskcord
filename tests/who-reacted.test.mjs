@@ -273,3 +273,33 @@ test("inline summary reads reactions automatically from phoenix.stores.sql", asy
   assert.equal(line.text, "👍 Sam");
   assert.deepEqual(env.calls, ["/channels/77/messages/88/reactions/%F0%9F%91%8D?limit=100"]);
 });
+
+test("inline summary scans channel batch via phoenix.here() when cache omits reactions", async () => {
+  const env = loadPlugin({
+    responses: {
+      "/channels/55/messages?around=1001&limit=50": ok([
+        {
+          id: "1001",
+          channel_id: "55",
+          reactions: [{ count: 1, emoji: { id: null, name: "😭" } }],
+        },
+        { id: "1002", channel_id: "55" },
+      ]),
+      "/channels/55/messages/1001/reactions/%F0%9F%98%AD?limit=100": ok([
+        { id: "u9", username: "k" },
+      ]),
+    },
+  });
+  env.phoenix.here = () => ({ channelId: "55", guildId: null, userId: "me" });
+
+  const line = await env.accessory.render({ messageId: "1001", channelId: null, currentUserId: null });
+  assert.equal(line.text, "😭 k");
+  assert.deepEqual(env.calls, [
+    "/channels/55/messages?around=1001&limit=50",
+    "/channels/55/messages/1001/reactions/%F0%9F%98%AD?limit=100",
+  ]);
+  // Unreacted message from the same batch should need zero extra requests.
+  const empty = await env.accessory.render({ messageId: "1002", channelId: null, currentUserId: null });
+  assert.equal(empty, null);
+  assert.equal(env.calls.length, 2);
+});
