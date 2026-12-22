@@ -25,15 +25,29 @@ Shows who reacted to a message, both automatically underneath messages (with rea
 | Inline avatars on reaction pills | Not supported on JS API yet (awaits [sunbird#874](https://github.com/sunbird-tools/sunbird/pull/874)) |
 | >100 reactors per emoji | Shows first 100 plus `+N more` (no pagination loop) |
 
+### `mutual-group-dms.js`
+
+Shows group DMs you share with someone. Right-click any user on desktop -> **Mutual Groups** (opens a page with **Open** and **Copy ID** buttons); falls back to a native profile tab on mobile where `addMenuAction` isn't available.
+
+- **Permissions:** `discord-read`
+- **What it reads:** `GET /users/@me/channels` (cached in memory for 60s, filtered to type `3` group DMs).
+- **What it sends:** nothing off Discord and no write requests.
+
+| Feature | Status |
+| --- | --- |
+| Desktop user menu -> Mutual Groups page | Mock-tested (`node --test`); **not yet tested on real Phoenix** |
+| Mobile profile tab | Mock-tested; **not yet tested on mobile** |
+
 ## Install
 
 1. Open Discord Phoenix via Sunbird.
 2. Go to **Settings -> Sunbird -> Plugins**.
-3. Click **+ URL** and paste:
+3. Click **+ URL** and paste any plugin's raw URL:
    ```
    https://raw.githubusercontent.com/knight069/duskcord/main/plugins/who-reacted.js
+   https://raw.githubusercontent.com/knight069/duskcord/main/plugins/mutual-group-dms.js
    ```
-   Or click **+ File** and pick `plugins/who-reacted.js` from this repo.
+   Or click **+ File** and pick a `.js` file from `plugins/`.
 
 ## Tested versions
 
