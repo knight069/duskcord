@@ -196,10 +196,11 @@ test("inline summary limits emojis/users, caches, and clears on reaction event",
     message_id: "20",
     emoji: { id: null, name: "🔥" },
   });
+  await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(env.updateCalls, ["20"]);
 
   await env.accessory.render(ctx);
-  assert.equal(env.calls.length, 2, "expected refetch after reaction event");
+  assert.equal(env.calls.length, 3, "expected reaction refetch after reaction event");
 });
 
 test("message action falls back to GET message when cached reactions are missing", async () => {
@@ -244,4 +245,31 @@ test("inline summary works when desktop omits channelId and message", async () =
   // Mirrors Sunbird desktop evaluate_accessories_in_ctx (only messageId is populated).
   const line = await env.accessory.render({ messageId: "6", channelId: null, currentUserId: null });
   assert.equal(line.text, "👀 Dave");
+});
+
+test("inline summary reads reactions automatically from phoenix.stores.sql", async () => {
+  const env = loadPlugin({
+    responses: {
+      "/channels/77/messages/88/reactions/%F0%9F%91%8D?limit=100": ok([
+        { id: "u1", username: "sam", global_name: "Sam" },
+      ]),
+    },
+  });
+  env.phoenix.stores = {
+    async sql() {
+      return [
+        {
+          v: JSON.stringify({
+            id: "88",
+            channel_id: "77",
+            reactions: [{ count: 1, emoji: { id: null, name: "👍" } }],
+          }),
+        },
+      ];
+    },
+  };
+
+  const line = await env.accessory.render({ messageId: "88", channelId: null, currentUserId: null });
+  assert.equal(line.text, "👍 Sam");
+  assert.deepEqual(env.calls, ["/channels/77/messages/88/reactions/%F0%9F%91%8D?limit=100"]);
 });

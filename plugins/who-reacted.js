@@ -257,18 +257,53 @@ function formatInlinePart(emoji, users, totalCount, maxUsers) {
   return `${emojiLabel(emoji)} ${names}${tail}`;
 }
 
+async function loadMessageFromStore(messageId) {
+  if (!phoenix.stores?.sql) return null;
+  try {
+    const padded = messageId.padStart(20, "0");
+    const rows = await phoenix.stores.sql(
+      "SELECT v FROM messages WHERE k GLOB '*:' || ? LIMIT 1",
+      padded,
+    );
+    const raw = rows?.[0]?.v;
+    if (typeof raw !== "string") return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+async function resolveMessageReactions(ctx) {
+  const cached = messageReactionsCache.get(ctx.messageId);
+  if (cached) return cached;
+
+  if (Array.isArray(ctx.message?.reactions)) {
+    const channelId = ctx.channelId || ctx.message.channel_id || phoenix.here?.()?.channelId || null;
+    const entry = { channelId, reactions: ctx.message.reactions };
+    messageReactionsCache.set(ctx.messageId, entry);
+    return entry;
+  }
+
+  const stored = await loadMessageFromStore(ctx.messageId);
+  if (!stored) return null;
+
+  const channelId = ctx.channelId || stored.channel_id || phoenix.here?.()?.channelId || null;
+  const reactions = Array.isArray(stored.reactions) ? stored.reactions : [];
+  const entry = { channelId, reactions };
+  messageReactionsCache.set(ctx.messageId, entry);
+  return entry;
+}
+
 accessory = phoenix.ui.addMessageAccessory({
   placement: "content",
   async render(ctx) {
     if (!settings.inlineSummary) return null;
     if (!ctx?.messageId) return null;
 
-    const saved = messageReactionsCache.get(ctx.messageId);
-    const channelId = ctx.channelId || ctx.message?.channel_id || saved?.channelId || phoenix.here?.()?.channelId;
-    if (!channelId) return null;
-
-    const reactions = Array.isArray(ctx.message?.reactions) ? ctx.message.reactions : saved?.reactions;
-    if (!Array.isArray(reactions) || reactions.length === 0) return null;
+    const entry = await resolveMessageReactions(ctx);
+    const channelId = entry?.channelId || ctx.channelId || phoenix.here?.()?.channelId;
+    const reactions = entry?.reactions;
+    if (!channelId || !Array.isArray(reactions) || reactions.length === 0) return null;
 
     const maxEmojis = Math.max(1, Math.round(settings.maxEmojis));
     const maxUsers = Math.max(1, Math.round(settings.maxUsersPerEmoji));
@@ -301,7 +336,14 @@ accessory = phoenix.ui.addMessageAccessory({
 function refreshOnReactionEvent(ev) {
   if (!ev?.channel_id || !ev?.message_id) return;
   clearMessageCache(ev.channel_id, ev.message_id, ev.emoji);
-  accessory?.update?.(ev.message_id);
+  // Pre-seed the message's reactions on live events so desktop inline renders without a click.
+  fetchReactionsList(ev.channel_id, ev.message_id, null)
+    .then(() => {
+      if (!unloaded) accessory?.update?.(ev.message_id);
+    })
+    .catch(() => {
+      if (!unloaded) accessory?.update?.(ev.message_id);
+    });
 }
 
 for (const eventName of [
