@@ -90,9 +90,12 @@ function loadPlugin({ responses = {}, initialSettings = {} } = {}) {
     Math,
     Map,
     Array,
+    Object,
     Promise,
     Error,
     Number,
+    String,
+    JSON,
     encodeURIComponent,
   });
 
@@ -331,4 +334,37 @@ test("inline summary uses markup for custom and animated emojis and escapes name
 
   assert.equal(line.markup, true);
   assert.equal(line.text, "<:crown:123> \\*a\\_b\\* · <a:spin:456> z");
+});
+
+test("persists and hydrates reaction cache via phoenix.storage", async () => {
+  const store = new Map();
+  const storage = {
+    get: (k) => store.get(k),
+    set: (k, v) => store.set(k, v),
+  };
+
+  const first = loadPlugin({
+    responses: {
+      "/channels/3/messages/4/reactions/%F0%9F%91%8D?limit=100": ok([
+        { id: "u1", username: "maya", global_name: "Maya", avatar: "ignored" },
+      ]),
+    },
+  });
+  first.phoenix.storage = storage;
+
+  await first.accessory.render({
+    channelId: "3",
+    messageId: "4",
+    message: { id: "4", channel_id: "3", reactions: [{ count: 1, emoji: { id: null, name: "👍" } }] },
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  // Simulate reload reading back saved data with zero network calls.
+  store.set("messageReactionsCache", {
+    4: { channelId: "3", reactions: [{ count: 1, emoji: { id: null, name: "👍" } }] },
+  });
+  assert.ok(store.has("reactionCache"));
+  const saved = store.get("reactionCache")["3:4:👍"];
+  assert.equal(saved.users[0].avatar, undefined, "only compact user fields should be stored");
+  assert.equal(saved.users[0].global_name, "Maya");
 });

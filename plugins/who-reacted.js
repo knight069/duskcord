@@ -45,10 +45,72 @@ const settings = phoenix.settings.define({
   },
 });
 
-const CACHE_TTL_MS = 2 * 60 * 1000;
+const CACHE_TTL_MS = 5 * 60 * 1000;
+const MAX_SAVED_MESSAGES = 200;
+const MAX_SAVED_REACTIONS = 300;
+const STORAGE_KEY_REACTIONS = "reactionCache";
+const STORAGE_KEY_MESSAGES = "messageReactionsCache";
+
 const reactionCache = new Map();
 // Keyed by messageId alone because desktop addMessageAccessory passes channelId: null and no message.
 const messageReactionsCache = new Map();
+
+function trimMap(map, max) {
+  while (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+function hydrateCache() {
+  if (!phoenix.storage?.get) return;
+  try {
+    const savedReactions = phoenix.storage.get(STORAGE_KEY_REACTIONS);
+    if (savedReactions && typeof savedReactions === "object") {
+      for (const [k, v] of Object.entries(savedReactions)) {
+        if (v && Array.isArray(v.users)) reactionCache.set(k, v);
+      }
+    }
+    const savedMessages = phoenix.storage.get(STORAGE_KEY_MESSAGES);
+    if (savedMessages && typeof savedMessages === "object") {
+      for (const [k, v] of Object.entries(savedMessages)) {
+        if (v && Array.isArray(v.reactions)) messageReactionsCache.set(k, v);
+      }
+    }
+  } catch (err) {
+    phoenix.log.warn("who-reacted cache hydrate failed:", err?.message || err);
+  }
+}
+
+let saveScheduled = false;
+
+function scheduleSave() {
+  if (saveScheduled || !phoenix.storage?.set) return;
+  saveScheduled = true;
+  phoenix.sleep(500).then(() => {
+    saveScheduled = false;
+    if (unloaded) return;
+    try {
+      trimMap(reactionCache, MAX_SAVED_REACTIONS);
+      trimMap(messageReactionsCache, MAX_SAVED_MESSAGES);
+      phoenix.storage.set(STORAGE_KEY_REACTIONS, Object.fromEntries(reactionCache));
+      phoenix.storage.set(STORAGE_KEY_MESSAGES, Object.fromEntries(messageReactionsCache));
+    } catch (err) {
+      phoenix.log.warn("who-reacted cache save failed:", err?.message || err);
+    }
+  });
+}
+
+function compactUser(u) {
+  return {
+    id: u?.id,
+    username: u?.username,
+    global_name: u?.global_name,
+  };
+}
+
+hydrateCache();
 
 function emojiKey(emoji) {
   if (!emoji) return "";
@@ -100,7 +162,8 @@ function getCached(key) {
 }
 
 function setCached(key, users) {
-  reactionCache.set(key, { users, at: Date.now() });
+  reactionCache.set(key, { users: users.map(compactUser), at: Date.now() });
+  scheduleSave();
 }
 
 function clearMessageCache(channelId, messageId, emoji) {
@@ -108,11 +171,13 @@ function clearMessageCache(channelId, messageId, emoji) {
   messageReactionsCache.delete(messageId);
   if (emoji) {
     reactionCache.delete(prefix + emojiKey(emoji));
+    scheduleSave();
     return;
   }
   for (const key of reactionCache.keys()) {
     if (key.startsWith(prefix)) reactionCache.delete(key);
   }
+  scheduleSave();
 }
 
 let rateLimitUntil = 0;
@@ -153,7 +218,7 @@ async function fetchReactionsList(channelId, messageId, cachedMessage) {
 }
 
 const inFlight = new Map();
-const MIN_INLINE_GAP_MS = 250;
+const MIN_INLINE_GAP_MS = 100;
 let inlineQueue = Promise.resolve();
 let lastInlineFetchAt = 0;
 let unloaded = false;
@@ -303,6 +368,7 @@ async function scanChannelAround(channelId, aroundMessageId) {
       messageReactionsCache.set(msg.id, { channelId: msg.channel_id || channelId, reactions: list });
       if (list.length > 0) toRefresh.push(msg.id);
     }
+    scheduleSave();
     for (const id of toRefresh) {
       if (unloaded) return;
       accessory?.update?.(id);
