@@ -19,15 +19,15 @@ Shows who reacted to a message, both automatically underneath messages (with rea
 | Feature | Status |
 | --- | --- |
 | Auto inline reactor names (unicode + custom emojis) | Works on Discord Phoenix `2.0.101652` / Sunbird `v0.8.7` (Windows x86-64) |
-| "Who reacted" message action sheet | Works on Discord Phoenix `2.0.101652` / Sunbird `v0.8.7` (Windows x86-64) |
-| Persistent cache for faster reloads | Mock-tested (`node --test`); needs quick restart check |
-| Copy button in sheet | Mock-tested; not explicitly re-verified after latest changes |
+| Live reaction add/remove updates | Works on Discord Phoenix `2.0.101652` / Sunbird `v0.8.7` (Windows x86-64) |
+| "Who reacted" message action sheet + Copy | Works on Discord Phoenix `2.0.101652` / Sunbird `v0.8.7` (Windows x86-64) |
+| Persistent cache for faster reloads | Mock-tested (`node --test`); needs quick cold-restart check |
 | Inline avatars on reaction pills | Not supported on JS API yet (awaits [sunbird#874](https://github.com/sunbird-tools/sunbird/pull/874)) |
 | >100 reactors per emoji | Shows first 100 plus `+N more` (no pagination loop) |
 
 ### `mutual-group-dms.js`
 
-Shows group DMs you share with someone. Right-click any user on desktop -> **Mutual Groups** (opens a page with **Open** and **Copy ID** buttons); falls back to a native profile tab on mobile where `addMenuAction` isn't available.
+Shows group DMs you share with someone. Right-click any user on desktop -> **Mutual Groups** (opens a page with **Open**, **Copy Link**, and **Copy ID** buttons); falls back to a native profile tab on mobile where `addMenuAction` isn't available.
 
 - **Permissions:** `discord-read`
 - **What it reads:** `GET /users/@me/channels` on each click (filtered to type `3` group DMs, so renamed groups update immediately).
@@ -35,8 +35,8 @@ Shows group DMs you share with someone. Right-click any user on desktop -> **Mut
 
 | Feature | Status |
 | --- | --- |
-| Desktop user menu -> Mutual Groups page | Works on Discord Phoenix `2.0.101652` / Sunbird `v0.8.7` (Windows x86-64) |
-| Copy Link / Copy ID buttons | Mock-tested (`node --test`) |
+| Desktop user menu -> Mutual Groups page (fresh names) | Works on Discord Phoenix `2.0.101652` / Sunbird `v0.8.7` (Windows x86-64) |
+| Copy Link / Copy ID buttons | Works on Discord Phoenix `2.0.101652` / Sunbird `v0.8.7` (Windows x86-64) |
 | Open button (`discord://`) | Calls OS protocol handler; if another Discord install owns `discord://` on Windows, it routes there instead |
 | Mobile profile tab | Mock-tested; **not yet tested on mobile** |
 
