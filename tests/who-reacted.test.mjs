@@ -303,3 +303,32 @@ test("inline summary scans channel batch via phoenix.here() when cache omits rea
   assert.equal(empty, null);
   assert.equal(env.calls.length, 2);
 });
+
+test("inline summary uses markup for custom and animated emojis and escapes names", async () => {
+  const env = loadPlugin({
+    responses: {
+      "/channels/9/messages/10/reactions/crown%3A123?limit=100": ok([
+        { id: "u1", username: "a_b", global_name: "*a_b*" },
+      ]),
+      "/channels/9/messages/10/reactions/spin%3A456?limit=100": ok([
+        { id: "u2", username: "z" },
+      ]),
+    },
+  });
+
+  const line = await env.accessory.render({
+    channelId: "9",
+    messageId: "10",
+    message: {
+      id: "10",
+      channel_id: "9",
+      reactions: [
+        { count: 1, emoji: { id: "123", name: "crown", animated: false } },
+        { count: 1, emoji: { id: "456", name: "spin", animated: true } },
+      ],
+    },
+  });
+
+  assert.equal(line.markup, true);
+  assert.equal(line.text, "<:crown:123> \\*a\\_b\\* · <a:spin:456> z");
+});

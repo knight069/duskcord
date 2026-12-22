@@ -65,6 +65,17 @@ function emojiLabel(emoji) {
   return emoji.id ? `:${emoji.name || "emoji"}:` : (emoji.name || "?");
 }
 
+function emojiMarkup(emoji) {
+  if (!emoji) return "?";
+  if (!emoji.id) return emoji.name || "?";
+  const prefix = emoji.animated ? "a" : "";
+  return `<${prefix}:${emoji.name || "emoji"}:${emoji.id}>`;
+}
+
+function escapeMarkup(text) {
+  return String(text).replace(/[\\*_~`<>|]/g, "\\$&");
+}
+
 function formatUser(user, withUsername) {
   if (!user) return "Unknown";
   const display = user.global_name || user.username || "Unknown";
@@ -250,11 +261,11 @@ phoenix.ui.addMessageAction({
 });
 
 function formatInlinePart(emoji, users, totalCount, maxUsers) {
-  const shown = users.slice(0, maxUsers).map((u) => formatUser(u, false));
+  const shown = users.slice(0, maxUsers).map((u) => escapeMarkup(formatUser(u, false)));
   const extra = Math.max(0, totalCount - shown.length);
   const names = shown.join(", ");
   const tail = extra > 0 ? ` +${extra}` : "";
-  return `${emojiLabel(emoji)} ${names}${tail}`;
+  return `${emojiMarkup(emoji)} ${names}${tail}`;
 }
 
 const scannedChannels = new Map();
@@ -388,6 +399,7 @@ accessory = phoenix.ui.addMessageAccessory({
     return {
       text: parts.join(" · ") + suffix,
       color: 0xffb5bac1,
+      markup: true,
     };
   },
 });
