@@ -1,0 +1,225 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import vm from "node:vm";
+
+const PLUGIN_PATH = path.resolve("plugins/who-reacted.js");
+const SOURCE = fs.readFileSync(PLUGIN_PATH, "utf8");
+
+function loadPlugin({ responses = {}, initialSettings = {} } = {}) {
+  const calls = [];
+  const events = new Map();
+  let messageAction = null;
+  let accessory = null;
+  let unloadFn = null;
+  let lastSheet = null;
+  const toasts = [];
+  let copied = null;
+
+  const settingsState = { ...initialSettings };
+  const updateCalls = [];
+
+  const phoenix = {
+    settings: {
+      define(schema) {
+        const proxy = {};
+        for (const [k, spec] of Object.entries(schema)) {
+          if (!(k in settingsState)) settingsState[k] = spec.default;
+          Object.defineProperty(proxy, k, {
+            enumerable: true,
+            get() {
+              return settingsState[k];
+            },
+          });
+        }
+        return proxy;
+      },
+    },
+    discord: {
+      async get(url) {
+        calls.push(url);
+        const handler = responses[url];
+        if (typeof handler === "function") return handler(url, calls.length);
+        if (handler) return handler;
+        return { status: 404, ok: false, text: () => "", json: () => ({}) };
+      },
+    },
+    ui: {
+      addMessageAction(opts) {
+        messageAction = opts;
+        return () => {};
+      },
+      addMessageAccessory(opts) {
+        accessory = opts;
+        const remove = () => {};
+        remove.update = (id) => updateCalls.push(id);
+        return remove;
+      },
+      async showSheet(opts) {
+        lastSheet = opts;
+        return 0;
+      },
+      copy(text) {
+        copied = text;
+      },
+      toast(msg) {
+        toasts.push(msg);
+      },
+    },
+    gateway: {
+      messageReactionAdd: Symbol("MESSAGE_REACTION_ADD"),
+      messageReactionRemove: Symbol("MESSAGE_REACTION_REMOVE"),
+      messageReactionRemoveAll: Symbol("MESSAGE_REACTION_REMOVE_ALL"),
+      messageReactionRemoveEmoji: Symbol("MESSAGE_REACTION_REMOVE_EMOJI"),
+    },
+    on(sig, fn) {
+      events.set(sig, fn);
+    },
+    onUnload(fn) {
+      unloadFn = fn;
+    },
+    sleep: async () => {},
+    log: { debug() {}, info() {}, warn() {}, error() {} },
+  };
+
+  vm.runInNewContext(SOURCE, {
+    phoenix,
+    console,
+    Date,
+    Math,
+    Map,
+    Array,
+    Promise,
+    Error,
+    Number,
+    encodeURIComponent,
+  });
+
+  return {
+    phoenix,
+    calls,
+    events,
+    updateCalls,
+    toasts,
+    get copied() {
+      return copied;
+    },
+    get lastSheet() {
+      return lastSheet;
+    },
+    messageAction,
+    accessory,
+    unloadFn,
+    settingsState,
+  };
+}
+
+function ok(data) {
+  return { status: 200, ok: true, text: () => JSON.stringify(data), json: () => data };
+}
+
+test("header declares minimal space-separated permissions", () => {
+  const perms = SOURCE.match(/^\/\/ @permissions (.+)$/m);
+  assert.ok(perms, "missing @permissions header");
+  assert.equal(perms[1].trim(), "discord-read gateway");
+});
+
+test("message action formats unicode and custom emoji reactors and copies", async () => {
+  const env = loadPlugin({
+    responses: {
+      "/channels/1/messages/2/reactions/%F0%9F%91%8D?limit=100": ok([
+        { id: "u1", username: "alice", global_name: "Alice" },
+        { id: "u2", username: "bob" },
+      ]),
+      "/channels/1/messages/2/reactions/cat%3A999?limit=100": ok([
+        { id: "u3", username: "carol", global_name: "Carol" },
+      ]),
+    },
+  });
+
+  await env.messageAction.onPress({
+    channelId: "1",
+    messageId: "2",
+    message: {
+      id: "2",
+      channel_id: "1",
+      reactions: [
+        { count: 5, emoji: { id: null, name: "👍" } },
+        { count: 1, emoji: { id: "999", name: "cat" } },
+      ],
+    },
+  });
+
+  assert.equal(env.lastSheet.title, "Who reacted");
+  assert.match(env.lastSheet.text, /👍 \(5\)/);
+  assert.match(env.lastSheet.text, /Alice \(@alice\)/);
+  assert.match(env.lastSheet.text, /\.\.\. and 3 more/);
+  assert.match(env.lastSheet.text, /:cat: \(1\)/);
+  assert.equal(env.copied, env.lastSheet.text);
+});
+
+test("inline summary limits emojis/users, caches, and clears on reaction event", async () => {
+  const env = loadPlugin({
+    initialSettings: { maxEmojis: 1, maxUsersPerEmoji: 1 },
+    responses: {
+      "/channels/10/messages/20/reactions/%F0%9F%94%A5?limit=100": ok([
+        { id: "u1", username: "alice", global_name: "Alice" },
+        { id: "u2", username: "bob", global_name: "Bob" },
+      ]),
+    },
+  });
+
+  const ctx = {
+    channelId: "10",
+    messageId: "20",
+    message: {
+      id: "20",
+      channel_id: "10",
+      reactions: [
+        { count: 4, emoji: { id: null, name: "🔥" } },
+        { count: 1, emoji: { id: null, name: "❤️" } },
+      ],
+    },
+  };
+
+  const first = await env.accessory.render(ctx);
+  assert.equal(first.text, "🔥 Alice +3 · +1 more");
+  assert.equal(env.calls.length, 1);
+
+  const second = await env.accessory.render(ctx);
+  assert.equal(second.text, first.text);
+  assert.equal(env.calls.length, 1, "expected cached result");
+
+  env.events.get(env.phoenix.gateway.messageReactionAdd)({
+    channel_id: "10",
+    message_id: "20",
+    emoji: { id: null, name: "🔥" },
+  });
+  assert.deepEqual(env.updateCalls, ["20"]);
+
+  await env.accessory.render(ctx);
+  assert.equal(env.calls.length, 2, "expected refetch after reaction event");
+});
+
+test("message action falls back to GET message when cached reactions are missing", async () => {
+  const env = loadPlugin({
+    responses: {
+      "/channels/5/messages/6": ok({
+        id: "6",
+        channel_id: "5",
+        reactions: [{ count: 1, emoji: { id: null, name: "👀" } }],
+      }),
+      "/channels/5/messages/6/reactions/%F0%9F%91%80?limit=100": ok([
+        { id: "u1", username: "dave" },
+      ]),
+    },
+  });
+
+  await env.messageAction.onPress({ channelId: "5", messageId: "6", message: null });
+  assert.deepEqual(env.calls, [
+    "/channels/5/messages/6",
+    "/channels/5/messages/6/reactions/%F0%9F%91%80?limit=100",
+  ]);
+  assert.match(env.lastSheet.text, /dave/);
+});
