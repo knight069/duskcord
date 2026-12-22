@@ -368,3 +368,31 @@ test("persists and hydrates reaction cache via phoenix.storage", async () => {
   assert.equal(saved.users[0].avatar, undefined, "only compact user fields should be stored");
   assert.equal(saved.users[0].global_name, "Maya");
 });
+
+test("live reaction add and remove update inline instantly with zero API calls", async () => {
+  const env = loadPlugin();
+
+  env.events.get(env.phoenix.gateway.messageReactionAdd)({
+    channel_id: "10",
+    message_id: "20",
+    user_id: "u1",
+    emoji: { id: null, name: "🔥" },
+    member: { nick: "Al", user: { id: "u1", username: "alice", global_name: "Alice" } },
+  });
+
+  assert.equal(env.calls.length, 0);
+  assert.deepEqual(env.updateCalls, ["20"]);
+  const afterAdd = await env.accessory.render({ messageId: "20", channelId: null });
+  assert.equal(afterAdd.text, "🔥 Al");
+
+  env.events.get(env.phoenix.gateway.messageReactionRemove)({
+    channel_id: "10",
+    message_id: "20",
+    user_id: "u1",
+    emoji: { id: null, name: "🔥" },
+  });
+
+  assert.equal(env.calls.length, 0);
+  const afterRemove = await env.accessory.render({ messageId: "20", channelId: null });
+  assert.equal(afterRemove, null);
+});

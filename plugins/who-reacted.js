@@ -54,6 +54,8 @@ const STORAGE_KEY_MESSAGES = "messageReactionsCache";
 const reactionCache = new Map();
 // Keyed by messageId alone because desktop addMessageAccessory passes channelId: null and no message.
 const messageReactionsCache = new Map();
+// Remembers seen user objects so DM reaction adds (which omit ev.member) can still render instantly.
+const userCache = new Map();
 
 function trimMap(map, max) {
   while (map.size > max) {
@@ -103,11 +105,15 @@ function scheduleSave() {
 }
 
 function compactUser(u) {
-  return {
+  const user = {
     id: u?.id,
     username: u?.username,
     global_name: u?.global_name,
   };
+  if (user.id && (user.username || user.global_name)) {
+    userCache.set(user.id, user);
+  }
+  return user;
 }
 
 hydrateCache();
@@ -470,33 +476,136 @@ accessory = phoenix.ui.addMessageAccessory({
   },
 });
 
-function refreshOnReactionEvent(ev) {
-  if (!ev?.channel_id || !ev?.message_id) return;
-  clearMessageCache(ev.channel_id, ev.message_id, ev.emoji);
-  // Pre-seed the message's reactions on live events so desktop inline renders without a click.
-  fetchReactionsList(ev.channel_id, ev.message_id, null)
-    .then(() => {
-      if (!unloaded) accessory?.update?.(ev.message_id);
-    })
-    .catch(() => {
-      if (!unloaded) accessory?.update?.(ev.message_id);
-    });
+function patchReactionAdd(ev) {
+  const channelId = ev.channel_id;
+  const messageId = ev.message_id;
+  const emoji = ev.emoji;
+  if (!channelId || !messageId || !emoji) return false;
+
+  const user = ev.member?.user
+    ? compactUser({
+        id: ev.member.user.id || ev.user_id,
+        username: ev.member.user.username,
+        global_name: ev.member.nick || ev.member.user.global_name,
+      })
+    : (ev.user_id ? userCache.get(ev.user_id) : null);
+
+  if (!user) return false;
+
+  const eKey = emojiKey(emoji);
+  const msgEntry = messageReactionsCache.get(messageId) || { channelId, reactions: [] };
+  const existing = msgEntry.reactions.find((r) => emojiKey(r.emoji) === eKey);
+  if (existing) {
+    existing.count = (existing.count || 0) + 1;
+  } else {
+    msgEntry.reactions.push({ count: 1, emoji });
+  }
+  messageReactionsCache.set(messageId, msgEntry);
+
+  const rKey = cacheKey(channelId, messageId, emoji);
+  const cached = reactionCache.get(rKey);
+  if (cached && Array.isArray(cached.users)) {
+    if (!cached.users.some((u) => u.id === user.id)) {
+      cached.users.push(user);
+    }
+    cached.at = Date.now();
+  } else {
+    reactionCache.set(rKey, { users: [user], at: Date.now() });
+  }
+  scheduleSave();
+  return true;
 }
 
-for (const eventName of [
-  "messageReactionAdd",
-  "messageReactionRemove",
-  "messageReactionRemoveAll",
-  "messageReactionRemoveEmoji",
-]) {
+function patchReactionRemove(ev) {
+  const channelId = ev.channel_id;
+  const messageId = ev.message_id;
+  const emoji = ev.emoji;
+  if (!channelId || !messageId || !emoji) return false;
+
+  const msgEntry = messageReactionsCache.get(messageId);
+  if (!msgEntry) return false;
+
+  const eKey = emojiKey(emoji);
+  const idx = msgEntry.reactions.findIndex((r) => emojiKey(r.emoji) === eKey);
+  if (idx !== -1) {
+    const next = (msgEntry.reactions[idx].count || 1) - 1;
+    if (next <= 0) msgEntry.reactions.splice(idx, 1);
+    else msgEntry.reactions[idx].count = next;
+  }
+  messageReactionsCache.set(messageId, msgEntry);
+
+  const rKey = cacheKey(channelId, messageId, emoji);
+  const cached = reactionCache.get(rKey);
+  if (cached && Array.isArray(cached.users) && ev.user_id) {
+    cached.users = cached.users.filter((u) => u.id !== ev.user_id);
+    cached.at = Date.now();
+    if (cached.users.length === 0) reactionCache.delete(rKey);
+  }
+  scheduleSave();
+  return true;
+}
+
+function onReactionAdd(ev) {
+  if (!ev?.channel_id || !ev?.message_id) return;
+  if (patchReactionAdd(ev)) {
+    accessory?.update?.(ev.message_id);
+    return;
+  }
+  // Fallback when Discord omits member.user (e.g. DMs for an unseen user).
+  clearMessageCache(ev.channel_id, ev.message_id, ev.emoji);
+  fetchReactionsList(ev.channel_id, ev.message_id, null)
+    .then(() => { if (!unloaded) accessory?.update?.(ev.message_id); })
+    .catch(() => { if (!unloaded) accessory?.update?.(ev.message_id); });
+}
+
+function onReactionRemove(ev) {
+  if (!ev?.channel_id || !ev?.message_id) return;
+  if (patchReactionRemove(ev)) {
+    accessory?.update?.(ev.message_id);
+    return;
+  }
+  clearMessageCache(ev.channel_id, ev.message_id, ev.emoji);
+  accessory?.update?.(ev.message_id);
+}
+
+function onReactionRemoveAll(ev) {
+  if (!ev?.channel_id || !ev?.message_id) return;
+  clearMessageCache(ev.channel_id, ev.message_id);
+  messageReactionsCache.set(ev.message_id, { channelId: ev.channel_id, reactions: [] });
+  scheduleSave();
+  accessory?.update?.(ev.message_id);
+}
+
+function onReactionRemoveEmoji(ev) {
+  if (!ev?.channel_id || !ev?.message_id) return;
+  const msgEntry = messageReactionsCache.get(ev.message_id);
+  if (msgEntry && ev.emoji) {
+    const eKey = emojiKey(ev.emoji);
+    msgEntry.reactions = msgEntry.reactions.filter((r) => emojiKey(r.emoji) !== eKey);
+    messageReactionsCache.set(ev.message_id, msgEntry);
+  }
+  reactionCache.delete(cacheKey(ev.channel_id, ev.message_id, ev.emoji));
+  scheduleSave();
+  accessory?.update?.(ev.message_id);
+}
+
+const reactionHandlers = [
+  ["messageReactionAdd", onReactionAdd],
+  ["messageReactionRemove", onReactionRemove],
+  ["messageReactionRemoveAll", onReactionRemoveAll],
+  ["messageReactionRemoveEmoji", onReactionRemoveEmoji],
+];
+
+for (const [eventName, handler] of reactionHandlers) {
   const sig = phoenix.gateway[eventName];
-  if (sig) phoenix.on(sig, refreshOnReactionEvent);
+  if (sig) phoenix.on(sig, handler);
 }
 
 phoenix.onUnload(() => {
   unloaded = true;
   reactionCache.clear();
   messageReactionsCache.clear();
+  userCache.clear();
   scannedChannels.clear();
   channelInFlight.clear();
   inFlight.clear();
