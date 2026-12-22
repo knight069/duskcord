@@ -47,6 +47,7 @@ const settings = phoenix.settings.define({
 
 const CACHE_TTL_MS = 2 * 60 * 1000;
 const reactionCache = new Map();
+// Keyed by messageId alone because desktop addMessageAccessory passes channelId: null and no message.
 const messageReactionsCache = new Map();
 
 function emojiKey(emoji) {
@@ -93,7 +94,7 @@ function setCached(key, users) {
 
 function clearMessageCache(channelId, messageId, emoji) {
   const prefix = `${channelId}:${messageId}:`;
-  messageReactionsCache.delete(`${channelId}:${messageId}`);
+  messageReactionsCache.delete(messageId);
   if (emoji) {
     reactionCache.delete(prefix + emojiKey(emoji));
     return;
@@ -124,7 +125,7 @@ async function waitForRateLimit() {
 
 async function fetchReactionsList(channelId, messageId, cachedMessage) {
   if (cachedMessage && Array.isArray(cachedMessage.reactions)) {
-    messageReactionsCache.set(`${channelId}:${messageId}`, cachedMessage.reactions);
+    messageReactionsCache.set(messageId, { channelId, reactions: cachedMessage.reactions });
     return cachedMessage.reactions;
   }
   await waitForRateLimit();
@@ -136,7 +137,7 @@ async function fetchReactionsList(channelId, messageId, cachedMessage) {
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const msg = res.json();
   const list = Array.isArray(msg?.reactions) ? msg.reactions : [];
-  messageReactionsCache.set(`${channelId}:${messageId}`, list);
+  messageReactionsCache.set(messageId, { channelId, reactions: list });
   return list;
 }
 
@@ -260,11 +261,13 @@ accessory = phoenix.ui.addMessageAccessory({
   placement: "content",
   async render(ctx) {
     if (!settings.inlineSummary) return null;
-    const channelId = ctx.channelId || ctx.message?.channel_id;
-    if (!channelId || !ctx.messageId) return null;
+    if (!ctx?.messageId) return null;
 
-    const cached = messageReactionsCache.get(`${channelId}:${ctx.messageId}`);
-    const reactions = Array.isArray(ctx.message?.reactions) ? ctx.message.reactions : cached;
+    const saved = messageReactionsCache.get(ctx.messageId);
+    const channelId = ctx.channelId || ctx.message?.channel_id || saved?.channelId || phoenix.here?.()?.channelId;
+    if (!channelId) return null;
+
+    const reactions = Array.isArray(ctx.message?.reactions) ? ctx.message.reactions : saved?.reactions;
     if (!Array.isArray(reactions) || reactions.length === 0) return null;
 
     const maxEmojis = Math.max(1, Math.round(settings.maxEmojis));

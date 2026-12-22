@@ -223,3 +223,25 @@ test("message action falls back to GET message when cached reactions are missing
   ]);
   assert.match(env.lastSheet.text, /dave/);
 });
+
+test("inline summary works when desktop omits channelId and message", async () => {
+  const env = loadPlugin({
+    responses: {
+      "/channels/5/messages/6": ok({
+        id: "6",
+        channel_id: "5",
+        reactions: [{ count: 1, emoji: { id: null, name: "👀" } }],
+      }),
+      "/channels/5/messages/6/reactions/%F0%9F%91%80?limit=100": ok([
+        { id: "u1", username: "dave", global_name: "Dave" },
+      ]),
+    },
+  });
+
+  await env.messageAction.onPress({ channelId: "5", messageId: "6", message: null });
+  assert.deepEqual(env.updateCalls, ["6"]);
+
+  // Mirrors Sunbird desktop evaluate_accessories_in_ctx (only messageId is populated).
+  const line = await env.accessory.render({ messageId: "6", channelId: null, currentUserId: null });
+  assert.equal(line.text, "👀 Dave");
+});
