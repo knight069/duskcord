@@ -1,7 +1,7 @@
-// @description Uploads multiple copies of an emoji to a server and reacts with them via right-click
-// @version 0.1.0
+// @description Clones any emoji from Discord's picker into a private server and reacts with them via right-click
+// @version 0.2.0
 // @author knight069
-// @permissions discord
+// @permissions discord http
 
 const PACKS_KEY = "packs";
 const MAX_EMOJI_BYTES = 256 * 1024;
@@ -9,6 +9,12 @@ const ALLOWED_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/we
 const B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 const settings = phoenix.settings.define({
+  defaultGuildId: {
+    type: "text",
+    title: "Private server ID (optional)",
+    description: "Server where /clone-emoji uploads copies when run from another server or DM",
+    default: "",
+  },
   delayMs: {
     type: "number",
     title: "Delay between reactions (ms)",
@@ -139,18 +145,66 @@ function inferContentType(file) {
   return "";
 }
 
+function unicodeToTwemojiCode(emoji, keepFe0f) {
+  const parts = [];
+  for (const ch of String(emoji)) {
+    const cp = ch.codePointAt(0);
+    if (cp === undefined) continue;
+    if (!keepFe0f && cp === 0xfe0f) continue;
+    parts.push(cp.toString(16));
+  }
+  return parts.join("-");
+}
+
+async function fetchEmojiImageUri(emoji) {
+  if (emoji.id) {
+    const ext = emoji.animated ? "gif" : "png";
+    const url = `https://cdn.discordapp.com/emojis/${emoji.id}.${ext}?size=128&quality=lossless`;
+    const res = await phoenix.fetch(url);
+    if (!res.ok) throw new Error(`CDN HTTP ${res.status}`);
+    if (typeof res.bytes !== "function") {
+      throw new Error("Sunbird v0.8.9+ is required to fetch emoji images (update Sunbird or attach a file)");
+    }
+    const data = res.bytes();
+    if (!data || data.length === 0) throw new Error("Empty emoji image");
+    if (data.length > MAX_EMOJI_BYTES) throw new Error("Emoji image is over 256 KB");
+    return `data:image/${ext};base64,${bytesToBase64(data)}`;
+  }
+
+  // Try standard Twemoji filename (without FE0F first, then with FE0F for ZWJ/edge sequences).
+  const candidates = [
+    unicodeToTwemojiCode(emoji.name, false),
+    unicodeToTwemojiCode(emoji.name, true),
+  ].filter((c, i, arr) => c && arr.indexOf(c) === i);
+
+  for (const code of candidates) {
+    const url = `https://cdn.jsdelivr.net/gh/jdecked/twemoji@latest/assets/72x72/${code}.png`;
+    const res = await phoenix.fetch(url);
+    if (res.status === 404) continue;
+    if (!res.ok) throw new Error(`Twemoji HTTP ${res.status}`);
+    if (typeof res.bytes !== "function") {
+      throw new Error("Sunbird v0.8.9+ is required to fetch emoji images (update Sunbird or attach a file)");
+    }
+    const data = res.bytes();
+    if (!data || data.length === 0) continue;
+    return `data:image/png;base64,${bytesToBase64(data)}`;
+  }
+  throw new Error(`Couldn't find image for ${emoji.name}`);
+}
+
 phoenix.commands.register({
   name: "clone-emoji",
-  description: "Upload multiple copies of an image as numbered server emojis and save them as a pack",
+  description: "Clone an emoji from Discord's picker (or a file) into your private server as numbered copies",
   options: [
     { name: "prefix", description: "Base name (e.g. cope -> cope_1, cope_2)", type: "text", required: true },
     { name: "count", description: "How many copies to upload (1-10)", type: "integer", minValue: 1, maxValue: 10, required: true },
-    { name: "file", description: "PNG, JPG, GIF, or WebP under 256 KB", type: "attachment", required: true },
+    { name: "emoji", description: "Pick a normal or server emoji from Discord's emoji picker", type: "text", required: false },
+    { name: "file", description: "Or attach a PNG, JPG, GIF, or WebP under 256 KB", type: "attachment", required: false },
   ],
   async execute(_args, ctx) {
-    const guildId = phoenix.here?.()?.guildId;
+    const guildId = String(settings.defaultGuildId || "").trim() || phoenix.here?.()?.guildId;
     if (!guildId) {
-      ctx.reply("Run /clone-emoji inside a server where you have Manage Expressions.");
+      ctx.reply("Set your Private server ID in plugin settings, or run /clone-emoji inside that server.");
       return;
     }
     const prefix = sanitizePrefix(ctx.options?.prefix);
@@ -160,21 +214,37 @@ phoenix.commands.register({
     }
     const count = Math.max(1, Math.min(10, Math.round(Number(ctx.options?.count) || 1)));
     const file = ctx.options?.file;
-    if (!file || !file.data) {
-      ctx.reply("Pick an image file to upload.");
-      return;
-    }
-    const contentType = inferContentType(file);
-    if (!contentType) {
-      ctx.reply("Unsupported image type. Use PNG, JPG, GIF, or WebP.");
-      return;
-    }
-    if (file.data.length > MAX_EMOJI_BYTES) {
-      ctx.reply("Image is over Discord's 256 KB emoji limit.");
+    const rawEmoji = ctx.options?.emoji;
+
+    let imageUri = "";
+    if (rawEmoji && String(rawEmoji).trim()) {
+      const parsed = parseEmojiInput(rawEmoji);
+      if (parsed.length === 0) {
+        ctx.reply("Pick a valid normal or custom emoji from Discord's emoji picker.");
+        return;
+      }
+      try {
+        imageUri = await fetchEmojiImageUri(parsed[0]);
+      } catch (err) {
+        ctx.reply(`Failed to download emoji: ${err?.message || err}`);
+        return;
+      }
+    } else if (file && file.data) {
+      const contentType = inferContentType(file);
+      if (!contentType) {
+        ctx.reply("Unsupported image type. Use PNG, JPG, GIF, or WebP.");
+        return;
+      }
+      if (file.data.length > MAX_EMOJI_BYTES) {
+        ctx.reply("Image is over Discord's 256 KB emoji limit.");
+        return;
+      }
+      imageUri = `data:${contentType};base64,${bytesToBase64(file.data)}`;
+    } else {
+      ctx.reply("Provide either `emoji` (from Discord's emoji picker) or `file`.");
       return;
     }
 
-    const imageUri = `data:${contentType};base64,${bytesToBase64(file.data)}`;
     const created = [];
     const errors = [];
 

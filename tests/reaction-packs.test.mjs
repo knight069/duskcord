@@ -6,7 +6,7 @@ import vm from "node:vm";
 
 const SOURCE = fs.readFileSync(path.resolve("plugins/reaction-packs.js"), "utf8");
 
-function loadPlugin({ guildId = "g1", channelId = "c1", postHandler, putHandler, chooseIndex = 0 } = {}) {
+function loadPlugin({ guildId = "g1", channelId = "c1", postHandler, putHandler, fetchHandler, chooseIndex = 0 } = {}) {
   const commands = new Map();
   const calls = [];
   const toasts = [];
@@ -43,6 +43,10 @@ function loadPlugin({ guildId = "g1", channelId = "c1", postHandler, putHandler,
         calls.push({ method: "PUT", url, body });
         return putHandler ? putHandler(url, body, calls.length) : { status: 204, ok: true, json: () => ({}) };
       },
+    },
+    async fetch(url) {
+      calls.push({ method: "FETCH", url });
+      return fetchHandler ? fetchHandler(url) : { status: 404, ok: false, bytes: () => new Uint8Array() };
     },
     ui: {
       addMessageAction(opts) {
@@ -91,10 +95,50 @@ function loadPlugin({ guildId = "g1", channelId = "c1", postHandler, putHandler,
   };
 }
 
-test("header declares minimal discord permission", () => {
+test("header declares minimal discord http permissions", () => {
   const perms = SOURCE.match(/^\/\/ @permissions (.+)$/m);
   assert.ok(perms);
-  assert.equal(perms[1].trim(), "discord");
+  assert.equal(perms[1].trim(), "discord http");
+});
+
+test("clone-emoji fetches custom and unicode emojis via response.bytes()", async () => {
+  let seq = 0;
+  const env = loadPlugin({
+    fetchHandler: (url) => {
+      if (url.includes("cdn.discordapp.com/emojis/123.gif")) {
+        return { status: 200, ok: true, bytes: () => new Uint8Array([0x4d, 0x61, 0x6e]) };
+      }
+      if (url.includes("twemoji") && url.includes("1f62d.png")) {
+        return { status: 200, ok: true, bytes: () => new Uint8Array([0x4d, 0x61, 0x6e]) };
+      }
+      return { status: 404, ok: false, bytes: () => new Uint8Array() };
+    },
+    postHandler: (_url, body) => {
+      seq++;
+      return {
+        status: 201,
+        ok: true,
+        json: () => ({ id: `e${seq}`, name: body.name, animated: body.image.startsWith("data:image/gif") }),
+      };
+    },
+  });
+
+  const replies = [];
+  await env.commands.get("clone-emoji").execute("", {
+    options: { prefix: "spin", count: 1, emoji: "<a:spin:123>" },
+    reply: (msg) => replies.push(msg),
+  });
+  await env.commands.get("clone-emoji").execute("", {
+    options: { prefix: "cry", count: 1, emoji: "😭" },
+    reply: (msg) => replies.push(msg),
+  });
+
+  assert.equal(env.calls[0].method, "FETCH");
+  assert.match(env.calls[0].url, /cdn\.discordapp\.com\/emojis\/123\.gif/);
+  assert.equal(env.calls[1].body.image, "data:image/gif;base64,TWFu");
+  assert.equal(env.calls[2].method, "FETCH");
+  assert.match(env.calls[2].url, /twemoji.*1f62d\.png/);
+  assert.equal(env.calls[3].body.image, "data:image/png;base64,TWFu");
 });
 
 test("clone-emoji base64-encodes file, uploads numbered emojis, and saves pack", async () => {

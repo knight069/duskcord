@@ -42,17 +42,17 @@ Shows group DMs you share with someone. Right-click any user on desktop -> **Mut
 
 ### `reaction-packs.js`
 
-Uploads multiple numbered copies of an image as custom emojis in a server you manage (`/clone-emoji`), then adds a right-click **React with pack** message action so you can react with them in any server (cross-server custom emoji reactions require Nitro).
+Clones any emoji straight from Discord's emoji picker (normal unicode via Twemoji CDN, or custom/animated server emojis via Discord CDN) into a private server as numbered copies (`/clone-emoji`), then adds a right-click **React with pack** message action so you can use them in any server (cross-server custom emoji reactions require Nitro).
 
-- **Permissions:** `discord` (`discord-read` + `discord-write`)
-- **What it reads / writes:** uploads emojis via `POST /guilds/:id/emojis` when you run `/clone-emoji`, and adds reactions via `PUT /channels/:id/messages/:id/reactions/:emoji/@me` when you pick a pack from the right-click menu.
-- **What it stores locally:** pack names and `{ id, name, animated }` lists in `phoenix.storage`.
-- **Commands:** `/clone-emoji` (upload numbered copies from a file), `/save-pack` (save a pack from normal + server emojis picked in Discord's emoji picker), `/list-packs`, `/delete-pack` (removes locally only).
-- **Note:** uploading requires **Manage Expressions** in that server and images under 256 KB; cloning directly from a server emoji URL isn't possible in JS because Sunbird's `phoenix.fetch` only returns UTF-8 strings (which corrupts PNG/GIF bytes). Reaction-spamming servers you don't own can get you muted or banned.
+- **Permissions:** `discord http` (`discord-read`, `discord-write`, and `http` to fetch Twemoji PNGs for normal unicode emojis)
+- **What it reads / writes:** fetches emoji image bytes from `cdn.discordapp.com` or `cdn.jsdelivr.net` (requires Sunbird `v0.8.9+` for `response.bytes()`; older Sunbird builds can still attach a file), uploads copies via `POST /guilds/:id/emojis`, and adds reactions via `PUT /channels/:id/messages/:id/reactions/:emoji/@me`.
+- **What it stores locally:** pack names, `{ id, name, animated }` lists, and optional default private server ID in `phoenix.storage`.
+- **Commands:** `/clone-emoji` (`prefix`, `count`, `emoji` from picker or `file`), `/save-pack` (group existing emojis), `/list-packs`, `/delete-pack` (removes locally only).
+- **Note:** uploading requires **Manage Expressions** in your private server and images under 256 KB. Reaction-spamming servers you don't own can get you muted or banned.
 
 | Feature | Status |
 | --- | --- |
-| `/clone-emoji`, `/save-pack`, `/list-packs`, `/delete-pack` | Mock-tested (`node --test`); **not yet tested on real Phoenix** |
+| `/clone-emoji` (picker emoji or file), `/save-pack`, `/list-packs`, `/delete-pack` | Mock-tested (`node --test`); **not yet tested on real Phoenix** |
 | Right-click "React with pack" + `429` retry | Mock-tested; **not yet tested on real Phoenix** |
 
 ## Install
