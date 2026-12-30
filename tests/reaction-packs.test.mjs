@@ -6,7 +6,7 @@ import vm from "node:vm";
 
 const SOURCE = fs.readFileSync(path.resolve("plugins/reaction-packs.js"), "utf8");
 
-function loadPlugin({ guildId = "g1", channelId = "c1", postHandler, putHandler, fetchHandler, chooseIndex = 0 } = {}) {
+function loadPlugin({ guildId = "g1", channelId = "c1", getHandler, postHandler, putHandler, fetchHandler, chooseIndex = 0 } = {}) {
   const commands = new Map();
   const calls = [];
   const toasts = [];
@@ -35,6 +35,10 @@ function loadPlugin({ guildId = "g1", channelId = "c1", postHandler, putHandler,
       },
     },
     discord: {
+      async get(url) {
+        calls.push({ method: "GET", url });
+        return getHandler ? getHandler(url) : { status: 404, ok: false, json: () => ({}) };
+      },
       async post(url, body) {
         calls.push({ method: "POST", url, body });
         return postHandler ? postHandler(url, body, calls.length) : { status: 201, ok: true, json: () => ({}) };
@@ -141,7 +145,38 @@ test("clone-emoji fetches custom and unicode emojis via response.bytes()", async
   assert.equal(env.calls[3].body.image, "data:image/png;base64,TWFu");
 });
 
-test("clone-emoji base64-encodes file, uploads numbered emojis, and saves pack", async () => {
+test("clone-emoji has no attachment option and resolves :name: in current server", async () => {
+  const opts = loadPlugin().commands.get("clone-emoji").options;
+  assert.equal(opts.some((o) => o.type === "attachment"), false);
+
+  const env = loadPlugin({
+    getHandler: (url) => {
+      if (url === "/guilds/g1/emojis") {
+        return { status: 200, ok: true, json: () => [{ id: "777", name: "seen", animated: false }] };
+      }
+      return { status: 404, ok: false, json: () => ({}) };
+    },
+    fetchHandler: () => ({ status: 200, ok: true, bytes: () => new Uint8Array([0x4d, 0x61, 0x6e]) }),
+    postHandler: (_url, body) => ({
+      status: 201,
+      ok: true,
+      json: () => ({ id: "e1", name: body.name, animated: false }),
+    }),
+  });
+
+  const replies = [];
+  await env.commands.get("clone-emoji").execute("", {
+    options: { prefix: "seen", count: 1, emoji: ":seen:" },
+    reply: (msg) => replies.push(msg),
+  });
+
+  assert.equal(env.calls[0].url, "/guilds/g1/emojis");
+  assert.equal(env.calls[1].url, "https://cdn.discordapp.com/emojis/777.png?size=128&quality=lossless");
+  assert.equal(env.calls[2].url, "/guilds/g1/emojis");
+  assert.match(replies[0], /Uploaded 1\/1/);
+});
+
+test("clone-image base64-encodes file, uploads numbered emojis, and saves pack", async () => {
   let seq = 0;
   const env = loadPlugin({
     postHandler: () => {
@@ -155,7 +190,7 @@ test("clone-emoji base64-encodes file, uploads numbered emojis, and saves pack",
   });
 
   const replies = [];
-  await env.commands.get("clone-emoji").execute("", {
+  await env.commands.get("clone-image").execute("", {
     options: {
       prefix: "Cope!",
       count: 2,

@@ -192,14 +192,76 @@ async function fetchEmojiImageUri(emoji) {
   throw new Error(`Couldn't find image for ${emoji.name}`);
 }
 
+async function resolveEmojiByName(name) {
+  const target = String(name || "").replace(/^:|:$/g, "").toLowerCase();
+  if (!target) return null;
+
+  const tryGuild = async (gid) => {
+    const res = await phoenix.discord.get(`/guilds/${gid}/emojis`);
+    if (!res.ok) return null;
+    const list = res.json();
+    if (!Array.isArray(list)) return null;
+    const hit = list.find((e) => e?.name && e.name.toLowerCase() === target);
+    return hit ? { id: hit.id, name: hit.name, animated: Boolean(hit.animated) } : null;
+  };
+
+  const currentGuild = phoenix.here?.()?.guildId;
+  if (currentGuild) {
+    const found = await tryGuild(currentGuild);
+    if (found) return found;
+  }
+
+  const defaultGuild = String(settings.defaultGuildId || "").trim();
+  if (defaultGuild && defaultGuild !== currentGuild) {
+    const found = await tryGuild(defaultGuild);
+    if (found) return found;
+  }
+
+  return null;
+}
+
+async function uploadClones(guildId, prefix, count, imageUri, ctx) {
+  const created = [];
+  const errors = [];
+
+  for (let i = 1; i <= count; i++) {
+    if (unloaded) break;
+    const name = `${prefix}_${i}`;
+    try {
+      const res = await uploadEmojiWithRetry(guildId, name, imageUri);
+      if (res && res.ok) {
+        const emoji = res.json();
+        if (emoji?.id && emoji?.name) {
+          created.push({ id: emoji.id, name: emoji.name, animated: Boolean(emoji.animated) });
+        }
+      } else {
+        errors.push(`${name}: HTTP ${res?.status ?? "?"}`);
+      }
+    } catch (err) {
+      errors.push(`${name}: ${err?.message || err}`);
+    }
+    if (i < count) await phoenix.sleep(400);
+  }
+
+  if (created.length > 0) {
+    const packs = loadPacks();
+    packs[prefix] = created;
+    savePacks(packs);
+  }
+
+  const summary = `Uploaded ${created.length}/${count} emojis into pack "${prefix}".`;
+  const errLine = errors.length > 0 ? `\nFailed: ${errors.join(", ")}` : "";
+  ctx.reply(summary + errLine);
+}
+
+// Keep /clone-emoji free of attachment options so Sunbird desktop doesn't pop open a file picker.
 phoenix.commands.register({
   name: "clone-emoji",
-  description: "Clone an emoji from Discord's picker (or a file) into your private server as numbered copies",
+  description: "Clone an emoji from Discord's picker into your private server as numbered copies",
   options: [
     { name: "prefix", description: "Base name (e.g. cope -> cope_1, cope_2)", type: "text", required: true },
     { name: "count", description: "How many copies to upload (1-10)", type: "integer", minValue: 1, maxValue: 10, required: true },
-    { name: "emoji", description: "Pick a normal or server emoji from Discord's emoji picker", type: "text", required: false },
-    { name: "file", description: "Or attach a PNG, JPG, GIF, or WebP under 256 KB", type: "attachment", required: false },
+    { name: "emoji", description: "Normal emoji, <:name:id>, or :name: from this server", type: "text", required: true },
   ],
   async execute(_args, ctx) {
     const guildId = String(settings.defaultGuildId || "").trim() || phoenix.here?.()?.guildId;
@@ -213,69 +275,72 @@ phoenix.commands.register({
       return;
     }
     const count = Math.max(1, Math.min(10, Math.round(Number(ctx.options?.count) || 1)));
-    const file = ctx.options?.file;
-    const rawEmoji = ctx.options?.emoji;
-
-    let imageUri = "";
-    if (rawEmoji && String(rawEmoji).trim()) {
-      const parsed = parseEmojiInput(rawEmoji);
-      if (parsed.length === 0) {
-        ctx.reply("Pick a valid normal or custom emoji from Discord's emoji picker.");
-        return;
-      }
-      try {
-        imageUri = await fetchEmojiImageUri(parsed[0]);
-      } catch (err) {
-        ctx.reply(`Failed to download emoji: ${err?.message || err}`);
-        return;
-      }
-    } else if (file && file.data) {
-      const contentType = inferContentType(file);
-      if (!contentType) {
-        ctx.reply("Unsupported image type. Use PNG, JPG, GIF, or WebP.");
-        return;
-      }
-      if (file.data.length > MAX_EMOJI_BYTES) {
-        ctx.reply("Image is over Discord's 256 KB emoji limit.");
-        return;
-      }
-      imageUri = `data:${contentType};base64,${bytesToBase64(file.data)}`;
-    } else {
-      ctx.reply("Provide either `emoji` (from Discord's emoji picker) or `file`.");
+    const rawEmoji = String(ctx.options?.emoji || "").trim();
+    const parsed = parseEmojiInput(rawEmoji);
+    if (parsed.length === 0) {
+      ctx.reply("Pick a valid normal or custom emoji from Discord's emoji picker.");
       return;
     }
 
-    const created = [];
-    const errors = [];
-
-    for (let i = 1; i <= count; i++) {
-      if (unloaded) break;
-      const name = `${prefix}_${i}`;
-      try {
-        const res = await uploadEmojiWithRetry(guildId, name, imageUri);
-        if (res && res.ok) {
-          const emoji = res.json();
-          if (emoji?.id && emoji?.name) {
-            created.push({ id: emoji.id, name: emoji.name, animated: Boolean(emoji.animated) });
-          }
-        } else {
-          errors.push(`${name}: HTTP ${res?.status ?? "?"}`);
-        }
-      } catch (err) {
-        errors.push(`${name}: ${err?.message || err}`);
+    let target = parsed[0];
+    // Slash command text options often pass :name: without the snowflake id.
+    if (!target.id && /^:[a-zA-Z0-9_]+:$/.test(target.name)) {
+      const resolved = await resolveEmojiByName(target.name);
+      if (!resolved) {
+        ctx.reply(`Couldn't find ${target.name} in this server. Paste <:name:id> or run /clone-emoji in the server that owns it.`);
+        return;
       }
-      if (i < count) await phoenix.sleep(400);
+      target = resolved;
     }
 
-    if (created.length > 0) {
-      const packs = loadPacks();
-      packs[prefix] = created;
-      savePacks(packs);
+    let imageUri = "";
+    try {
+      imageUri = await fetchEmojiImageUri(target);
+    } catch (err) {
+      ctx.reply(`Failed to download emoji: ${err?.message || err}`);
+      return;
     }
 
-    const summary = `Uploaded ${created.length}/${count} emojis into pack "${prefix}".`;
-    const errLine = errors.length > 0 ? `\nFailed: ${errors.join(", ")}` : "";
-    ctx.reply(summary + errLine);
+    await uploadClones(guildId, prefix, count, imageUri, ctx);
+  },
+});
+
+phoenix.commands.register({
+  name: "clone-image",
+  description: "Upload multiple copies of a local image file as numbered server emojis",
+  options: [
+    { name: "prefix", description: "Base name (e.g. cope -> cope_1, cope_2)", type: "text", required: true },
+    { name: "count", description: "How many copies to upload (1-10)", type: "integer", minValue: 1, maxValue: 10, required: true },
+    { name: "file", description: "PNG, JPG, GIF, or WebP under 256 KB", type: "attachment", required: true },
+  ],
+  async execute(_args, ctx) {
+    const guildId = String(settings.defaultGuildId || "").trim() || phoenix.here?.()?.guildId;
+    if (!guildId) {
+      ctx.reply("Set your Private server ID in plugin settings, or run /clone-image inside that server.");
+      return;
+    }
+    const prefix = sanitizePrefix(ctx.options?.prefix);
+    if (prefix.length < 2) {
+      ctx.reply("Prefix must have at least 2 letters, numbers, or underscores.");
+      return;
+    }
+    const count = Math.max(1, Math.min(10, Math.round(Number(ctx.options?.count) || 1)));
+    const file = ctx.options?.file;
+    if (!file || !file.data) {
+      ctx.reply("Pick an image file to upload.");
+      return;
+    }
+    const contentType = inferContentType(file);
+    if (!contentType) {
+      ctx.reply("Unsupported image type. Use PNG, JPG, GIF, or WebP.");
+      return;
+    }
+    if (file.data.length > MAX_EMOJI_BYTES) {
+      ctx.reply("Image is over Discord's 256 KB emoji limit.");
+      return;
+    }
+    const imageUri = `data:${contentType};base64,${bytesToBase64(file.data)}`;
+    await uploadClones(guildId, prefix, count, imageUri, ctx);
   },
 });
 
