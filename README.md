@@ -40,6 +40,21 @@ Shows group DMs you share with someone. Right-click any user on desktop -> **Mut
 | Open button (`discord://`) | Calls OS protocol handler; if another Discord install owns `discord://` on Windows, it routes there instead |
 | Mobile profile tab | Mock-tested; **not yet tested on mobile** |
 
+### `reaction-packs.js`
+
+Uploads multiple numbered copies of an image as custom emojis in a server you manage (`/clone-emoji`), then adds a right-click **React with pack** message action so you can react with them in any server (cross-server custom emoji reactions require Nitro).
+
+- **Permissions:** `discord` (`discord-read` + `discord-write`)
+- **What it reads / writes:** uploads emojis via `POST /guilds/:id/emojis` when you run `/clone-emoji`, and adds reactions via `PUT /channels/:id/messages/:id/reactions/:emoji/@me` when you pick a pack from the right-click menu.
+- **What it stores locally:** pack names and `{ id, name, animated }` lists in `phoenix.storage`.
+- **Commands:** `/clone-emoji`, `/list-packs`, `/delete-pack` (removes locally only).
+- **Note:** uploading requires **Manage Expressions** in that server and images under 256 KB; reaction-spamming servers you don't own can get you muted or banned.
+
+| Feature | Status |
+| --- | --- |
+| `/clone-emoji`, `/list-packs`, `/delete-pack` | Mock-tested (`node --test`); **not yet tested on real Phoenix** |
+| Right-click "React with pack" + `429` retry | Mock-tested; **not yet tested on real Phoenix** |
+
 ## Install
 
 1. Open Discord Phoenix via Sunbird.
@@ -48,6 +63,7 @@ Shows group DMs you share with someone. Right-click any user on desktop -> **Mut
    ```
    https://raw.githubusercontent.com/knight069/duskcord/main/plugins/who-reacted.js
    https://raw.githubusercontent.com/knight069/duskcord/main/plugins/mutual-group-dms.js
+   https://raw.githubusercontent.com/knight069/duskcord/main/plugins/reaction-packs.js
    ```
    Or click **+ File** and pick a `.js` file from `plugins/`.
 
