@@ -47,12 +47,12 @@ Uploads multiple numbered copies of an image as custom emojis in a server you ma
 - **Permissions:** `discord` (`discord-read` + `discord-write`)
 - **What it reads / writes:** uploads emojis via `POST /guilds/:id/emojis` when you run `/clone-emoji`, and adds reactions via `PUT /channels/:id/messages/:id/reactions/:emoji/@me` when you pick a pack from the right-click menu.
 - **What it stores locally:** pack names and `{ id, name, animated }` lists in `phoenix.storage`.
-- **Commands:** `/clone-emoji`, `/list-packs`, `/delete-pack` (removes locally only).
-- **Note:** uploading requires **Manage Expressions** in that server and images under 256 KB; reaction-spamming servers you don't own can get you muted or banned.
+- **Commands:** `/clone-emoji` (upload numbered copies from a file), `/save-pack` (save a pack from normal + server emojis picked in Discord's emoji picker), `/list-packs`, `/delete-pack` (removes locally only).
+- **Note:** uploading requires **Manage Expressions** in that server and images under 256 KB; cloning directly from a server emoji URL isn't possible in JS because Sunbird's `phoenix.fetch` only returns UTF-8 strings (which corrupts PNG/GIF bytes). Reaction-spamming servers you don't own can get you muted or banned.
 
 | Feature | Status |
 | --- | --- |
-| `/clone-emoji`, `/list-packs`, `/delete-pack` | Mock-tested (`node --test`); **not yet tested on real Phoenix** |
+| `/clone-emoji`, `/save-pack`, `/list-packs`, `/delete-pack` | Mock-tested (`node --test`); **not yet tested on real Phoenix** |
 | Right-click "React with pack" + `429` retry | Mock-tested; **not yet tested on real Phoenix** |
 
 ## Install

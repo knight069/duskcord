@@ -166,6 +166,39 @@ test("message action reacts with saved pack and retries once on 429", async () =
   assert.equal(env.toasts[0], 'Reacted 2/2 from "cope"');
 });
 
+test("save-pack parses mixed unicode and custom picker emojis and reacts with both", async () => {
+  const env = loadPlugin();
+  const replies = [];
+  env.commands.get("save-pack").execute("", {
+    options: {
+      name: "Mix",
+      emojis: "👍 <:crown:123> <a:spin:456> 🔥",
+    },
+    reply: (msg) => replies.push(msg),
+  });
+
+  assert.deepEqual(JSON.parse(JSON.stringify(env.storageMap.get("packs"))), {
+    mix: [
+      { id: null, name: "👍", animated: false },
+      { id: "123", name: "crown", animated: false },
+      { id: "456", name: "spin", animated: true },
+      { id: null, name: "🔥", animated: false },
+    ],
+  });
+  assert.match(replies[0], /Saved 4 emoji/);
+
+  await env.messageAction.onPress({ channelId: "c1", messageId: "m1" });
+  assert.deepEqual(
+    env.calls.map((c) => c.url),
+    [
+      "/channels/c1/messages/m1/reactions/%F0%9F%91%8D/@me",
+      "/channels/c1/messages/m1/reactions/crown%3A123/@me",
+      "/channels/c1/messages/m1/reactions/spin%3A456/@me",
+      "/channels/c1/messages/m1/reactions/%F0%9F%94%A5/@me",
+    ],
+  );
+});
+
 test("delete-pack removes only local pack entry", () => {
   const env = loadPlugin();
   env.storageMap.set("packs", { cope: [{ id: "1", name: "cope_1" }] });

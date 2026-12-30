@@ -84,7 +84,8 @@ async function uploadEmojiWithRetry(guildId, name, imageUri) {
 }
 
 async function addReactionWithRetry(channelId, messageId, emoji) {
-  const param = encodeURIComponent(`${emoji.name}:${emoji.id}`);
+  const key = emoji.id ? `${emoji.name}:${emoji.id}` : emoji.name;
+  const param = encodeURIComponent(key);
   const path = `/channels/${channelId}/messages/${messageId}/reactions/${param}/@me`;
   for (let attempt = 0; attempt < 2; attempt++) {
     const res = await phoenix.discord.put(path, "");
@@ -94,6 +95,36 @@ async function addReactionWithRetry(channelId, messageId, emoji) {
     }
     return res;
   }
+}
+
+// Parses a mix of Discord picker custom emojis (<:name:id> / <a:name:id>) and unicode emojis.
+function parseEmojiInput(raw) {
+  const text = String(raw || "");
+  const out = [];
+  const customRe = /<(a?):([a-zA-Z0-9_]+):(\d+)>/g;
+  let last = 0;
+  let match;
+
+  const pushUnicode = (chunk) => {
+    const tokens = chunk.trim().split(/\s+/).filter(Boolean);
+    for (const tok of tokens) {
+      // Split glued emojis if a user pasted them without spaces, preserving variation selectors/ZWJ loosely.
+      out.push({ id: null, name: tok, animated: false });
+    }
+  };
+
+  while ((match = customRe.exec(text)) !== null) {
+    if (match.index > last) pushUnicode(text.slice(last, match.index));
+    out.push({ id: match[3], name: match[2], animated: match[1] === "a" });
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) pushUnicode(text.slice(last));
+  return out;
+}
+
+function formatPackEmoji(emoji) {
+  if (!emoji.id) return emoji.name;
+  return `<${emoji.animated ? "a" : ""}:${emoji.name}:${emoji.id}>`;
 }
 
 function inferContentType(file) {
@@ -179,19 +210,44 @@ phoenix.commands.register({
 });
 
 phoenix.commands.register({
+  name: "save-pack",
+  description: "Save a pack from normal or server emojis picked in Discord's emoji picker",
+  options: [
+    { name: "name", description: "Pack name", type: "text", required: true },
+    { name: "emojis", description: "Pick or paste emojis separated by spaces", type: "text", required: true },
+  ],
+  execute(_args, ctx) {
+    const name = sanitizePrefix(ctx.options?.name);
+    if (name.length < 2) {
+      ctx.reply("Pack name must have at least 2 letters, numbers, or underscores.");
+      return;
+    }
+    const parsed = parseEmojiInput(ctx.options?.emojis);
+    if (parsed.length === 0) {
+      ctx.reply("Add at least one emoji from the picker.");
+      return;
+    }
+    const packs = loadPacks();
+    packs[name] = parsed;
+    savePacks(packs);
+    ctx.reply(`Saved ${parsed.length} emoji(s) to pack "${name}".`);
+  },
+});
+
+phoenix.commands.register({
   name: "list-packs",
   description: "Show saved reaction packs",
   async execute(_args, ctx) {
     const packs = loadPacks();
     const names = Object.keys(packs);
     if (names.length === 0) {
-      ctx.reply("No reaction packs saved yet. Use /clone-emoji inside a server first.");
+      ctx.reply("No reaction packs saved yet. Use /clone-emoji or /save-pack first.");
       return;
     }
     const text = names
       .map((name) => {
         const list = packs[name] || [];
-        return `${name} (${list.length})\n${list.map((e) => `  - :${e.name}:`).join("\n")}`;
+        return `${name} (${list.length})\n${list.map((e) => `  - ${formatPackEmoji(e)}`).join("\n")}`;
       })
       .join("\n\n");
     await phoenix.ui.showSheet({ title: "Reaction packs", text, options: ["Close"] });
